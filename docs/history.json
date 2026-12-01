@@ -276,8 +276,8 @@
   "top": [
    "PDBC",
    "DBMF",
-   "BITO",
    "SGOV",
+   "BITO",
    "SPY"
   ],
   "weights": {
