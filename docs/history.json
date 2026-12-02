@@ -294,15 +294,15 @@
    "PDBC",
    "DBMF",
    "SGOV",
-   "BITO",
-   "IYR"
+   "IYR",
+   "SPY"
   ],
   "weights": {
-   "SGOV": 0.7787,
-   "DBMF": 0.1068,
-   "PDBC": 0.1052,
-   "IYR": 0.0072,
-   "BITO": 0.0021
+   "SGOV": 0.7781,
+   "DBMF": 0.1062,
+   "PDBC": 0.1053,
+   "IYR": 0.0065,
+   "SPY": 0.0039
   }
  }
 ]
