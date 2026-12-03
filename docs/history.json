@@ -294,8 +294,8 @@
    "PDBC",
    "DBMF",
    "SGOV",
-   "BITO",
-   "IYR"
+   "IYR",
+   "BITO"
   ],
   "weights": {
    "SGOV": 0.7787,
