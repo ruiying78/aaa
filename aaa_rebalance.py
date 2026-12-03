@@ -33,6 +33,8 @@ TOP_N = 5
 VOL_MONTHS = 3          # 변동성: 달력상 3개월 (실행일이 말일이면 그 달 포함, 아니면 직전 달까지)
 MIX = {"AAA": 0.5, "DM": 0.5}
 BAND = 0.03             # 계속 보유 종목: 현재 보유비중과 산출비중 차이가 3%p 미만이면 매매 생략 (차이는 SGOV로 흡수)
+BTC = "BITO"
+BTC_CAP = 0.10          # BITO 최대 비중 (계좌 전체 기준). 초과분은 SGOV. None이면 상한 없음
 
 
 # ───────────── 데이터 ─────────────
@@ -86,6 +88,64 @@ def load_prices(tickers, start):
         closes[t] = pd.read_csv(io.StringIO(r.text), parse_dates=["Date"]).set_index("Date")["Close"]
     px = pd.DataFrame(closes)[tickers].sort_index()
     return normalize_bito_split(px), px, "stooq"
+
+
+DIST_DROP = -0.08        # 하루 -8% 넘게 빠졌는데
+DIST_MARKET = -0.03      # 다른 종목 중간값은 -3%보다 덜 빠졌고
+DIST_RECENT = 15         # 최근 15거래일 안이며
+DIST_SKIP = ("BITO",)    # (가상자산은 하루 급락이 흔해서 제외)
+
+
+def nasdaq_dividends(ticker):
+    """Nasdaq 배당 공시 {ex-date: 금액}. 실패하면 빈 dict"""
+    try:
+        r = requests.get(f"https://api.nasdaq.com/api/quote/{ticker}/dividends",
+                         params={"assetclass": "etf"}, timeout=15,
+                         headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+        rows = (((r.json() or {}).get("data") or {}).get("dividends") or {}).get("rows") or []
+        out = {}
+        for x in rows:
+            try:
+                d = pd.Timestamp(datetime.strptime(x["exOrEffDate"], "%m/%d/%Y"))
+                out[d] = float(str(x["amount"]).replace("$", "").replace(",", ""))
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return {}
+
+
+def fix_unrecorded_distributions(adj, raw):
+    """분배락 당일 데이터 제공처가 배당조정을 아직 안 했으면(배당조정 종가 = 실제 종가로 급락) 보정.
+    Nasdaq 공시에 분배금이 있으면 그 금액으로, 없으면 그날 하락을 0%로 보고 이전 가격을 조정.
+    제공처가 나중에 조정을 반영하면 조건에 안 걸려 이중 보정되지 않음."""
+    adj = adj.copy()
+    notes = []
+    a_ret, r_ret = adj.pct_change(), raw.reindex(adj.index).pct_change()
+    others = [t for t in adj.columns if t not in DIST_SKIP]
+    for d in adj.index[-DIST_RECENT:]:
+        i = adj.index.get_loc(d)
+        for t in others:
+            rr, ar = r_ret.at[d, t], a_ret.at[d, t]
+            if pd.isna(rr) or pd.isna(ar) or rr > DIST_DROP or abs(ar - rr) > 0.002:
+                continue
+            mkt = a_ret.loc[d, [x for x in others if x != t]].median()
+            if pd.notna(mkt) and mkt < DIST_MARKET:
+                continue                      # 시장 전체 급락이면 실제 하락으로 봄
+            ratio = (adj[t] / raw[t].reindex(adj.index)).iloc[:i].dropna()
+            if ratio.empty or ratio.max() / ratio.min() - 1 < 0.001:
+                continue                      # 분배금을 낸 적 없는 종목(GLD 등)이면 실제 하락
+            prev = raw[t].reindex(adj.index).iloc[i - 1]
+            div = nasdaq_dividends(t).get(pd.Timestamp(d.date()))
+            if div and 0 < div < prev:
+                factor, how = 1 - div / prev, f"분배금 ${div:.3f} (Nasdaq 공시)"
+            else:
+                factor, how = 1 + rr, f"분배금 미확인 → 당일 하락 {rr:.1%}를 0%로 간주"
+                div = prev * -rr
+            adj.loc[adj.index[:i], t] *= factor
+            notes.append(f"{t} {d:%Y-%m-%d} 분배락 의심: 데이터 제공처 미반영, {how}")
+            print("보정:", notes[-1])
+    return adj, notes
 
 
 def load_fx(start):
@@ -163,9 +223,21 @@ def compute(adj, today=None):
         final[t] = final.get(t, 0) + MIX["AAA"] * float(w)
     for t, w in dm.items():
         final[t] = final.get(t, 0) + MIX["DM"] * w
+    btc_raw = final.get(BTC, 0.0)
+    final = cap_btc(final)
     final = dict(sorted(final.items(), key=lambda kv: -kv[1]))
     return dict(score=score, top=top, aaa={t: float(aaa[t]) for t in top}, vol=vol,
-                dm=dm, final=final, vwin=vwin)
+                dm=dm, final=final, vwin=vwin, btc_raw=btc_raw)
+
+
+def cap_btc(w):
+    """BITO 비중이 BTC_CAP을 넘으면 초과분을 SGOV로"""
+    if BTC_CAP is None or w.get(BTC, 0.0) <= BTC_CAP:
+        return dict(w)
+    w = dict(w)
+    w[CASH] = w.get(CASH, 0.0) + w[BTC] - BTC_CAP
+    w[BTC] = BTC_CAP
+    return w
 
 
 def monthly_signals(adj, n=12):
@@ -200,6 +272,10 @@ def apply_band(cur, tgt, band=BAND):
     new[CASH] = new.get(CASH, 0.0) + (1 - sum(new.values()))
     if new[CASH] < -1e-9:              # SGOV로 메울 수 없으면 산출비중대로
         return dict(tgt), []
+    if BTC_CAP is not None and new.get(BTC, 0.0) > BTC_CAP:   # 밴드로 유지해도 상한은 넘지 않게
+        new = cap_btc(new)
+        if BTC in skip:
+            skip.remove(BTC)
     new = {t: v for t, v in new.items() if v > 1e-6}
     return dict(sorted(new.items(), key=lambda kv: -kv[1])), skip
 
@@ -397,7 +473,7 @@ def is_live(last_day):
     return ny.weekday() < 5 and last_day.date() == ny.date() and 570 <= t < 960
 
 
-def build_html(res, adj, rows, hist, msig, capital, fx, src, mtd=None):
+def build_html(res, adj, rows, hist, msig, capital, fx, src, mtd=None, notes=None):
     e = html.escape
     asof = adj.index[-1].strftime("%Y-%m-%d")
     now_k = datetime.now(timezone(timedelta(hours=9)))
@@ -435,6 +511,11 @@ def build_html(res, adj, rows, hist, msig, capital, fx, src, mtd=None):
         orders = f"""<section><h2>매매 수량</h2><p class="muted">투자금 {capital:,.0f}원 · 환율 {fx:,.2f}원 · 소수점 이하 버림</p>
 <div class="scroll"><table><tr>{head}</tr>{body}</table></div></section>"""
 
+    cap_txt = f" · {BTC} 상한 {BTC_CAP*100:.0f}%" if BTC_CAP is not None else ""
+    cap_note = ""
+    if BTC_CAP is not None and res.get("btc_raw", 0) > BTC_CAP + 1e-9:
+        cap_note = (f"<p class='muted'>{BTC} 산출 비중 {pct(res['btc_raw'])} → 상한 {BTC_CAP*100:.0f}% 적용, "
+                    f"초과분 {pct(res['btc_raw'] - BTC_CAP)}는 {CASH}로</p>")
     band_html = ""
     if res.get("band_rows"):
         brs = "".join(f"<tr><td class='tk'>{e(r['t'])}</td><td class='num'>{pct(r['cur'])}</td><td class='num'>{pct(r['calc'])}</td>"
@@ -508,9 +589,10 @@ table.mat td,table.mat th{{padding:5px 3px;font-size:13px}}a{{color:var(--acc)}}
 </style></head><body><main>
 <header><h1>AAA + 듀얼모멘텀 50:50 · 리밸런싱 신호</h1>
 <div class="muted">가격 기준일 {asof} {ptxt} · 갱신 {kst} · 데이터 {e(src)} · 6개월 총수익률 · Top{TOP_N}</div></header>
+{''.join(f'<div class="alert">⚠ {e(n)}</div>' for n in (notes or []))}
 {change}
 {mtd_html}
-<section><h2>다음 리밸런싱 예상 비중 <span class="muted">(±{BAND*100:.0f}%p 밴드 적용)</span></h2>{bars(res.get('exec', res['final']))}
+<section><h2>다음 리밸런싱 예상 비중 <span class="muted">(±{BAND*100:.0f}%p 밴드 적용{cap_txt})</span></h2>{bars(res.get('exec', res['final']))}{cap_note}
 {band_html}</section>
 {orders}
 <div class="grid2 wrap"><section><h2>AAA 50% (리스크패리티·ERC)</h2>{bars(res['aaa'])}</section>
@@ -554,6 +636,7 @@ def main():
     print("가격 데이터 수집 중...")
     adj, raw, src = load_prices(UNIVERSE, start)
     adj = adj.ffill().dropna()
+    adj, dist_notes = fix_unrecorded_distributions(adj, raw)
     res = compute(adj)
     msig = monthly_signals(adj)
     res["exec"], res["band_rows"] = band_path(adj, msig, res)
@@ -563,7 +646,7 @@ def main():
     asof = adj.index[-1].strftime("%Y-%m-%d")
     hist = update_history(os.path.join(os.path.dirname(os.path.abspath(a.out)), "history.json"), asof, res)
     with open(a.out, "w", encoding="utf-8") as f:
-        f.write(build_html(res, adj, rows, hist, msig, capital, fx, src, month_to_date(adj, msig)))
+        f.write(build_html(res, adj, rows, hist, msig, capital, fx, src, month_to_date(adj, msig), dist_notes))
     try:
         write_xlsx(os.path.join(os.path.dirname(os.path.abspath(a.out)), "monthly.xlsx"), msig)
     except Exception as ex:
