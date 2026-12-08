@@ -116,6 +116,57 @@ def nasdaq_dividends(ticker):
 
 
 MONTHLY_MIN = 10         # 최근 13개월 중 10개월 이상 분배 → 매월 분배 종목으로 봄
+DIV_CACHE = os.path.join("docs", "dividends_cache.json")
+DIV_CACHE_HOURS = 6      # Massive 무료 플랜은 분당 5회라 6시간마다만 새로 받음
+
+
+def massive_dividends(tickers):
+    """Massive(구 Polygon) 분배금 공시 {종목: {ex-date: 금액}}. 환경변수 MASSIVE_API_KEY 필요.
+    공시된(분배락 전) 분배금도 포함. 캐시 파일로 호출 횟수를 줄임. 실패 시 캐시 또는 빈 dict"""
+    key = os.environ.get("MASSIVE_API_KEY", "").strip()
+    cache = {}
+    try:
+        with open(DIV_CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+    except Exception:
+        pass
+    fresh = cache.get("fetched_at") and (
+        datetime.now(timezone.utc) - datetime.fromisoformat(cache["fetched_at"])).total_seconds() < DIV_CACHE_HOURS * 3600
+    data = cache.get("data", {})
+    if key and not (fresh and all(t in data for t in tickers)):
+        import time
+        since = (date.today() - timedelta(days=400)).isoformat()
+        ok = 0
+        for k, t in enumerate(tickers):
+            if k:
+                time.sleep(13)                 # 분당 5회 제한
+            rows = None
+            for url, params in [
+                ("https://api.massive.com/stocks/v1/dividends", {"ticker": t, "ex_dividend_date.gte": since, "limit": 100}),
+                ("https://api.massive.com/v3/reference/dividends", {"ticker": t, "ex_dividend_date.gte": since, "limit": 100}),
+            ]:
+                try:
+                    r = requests.get(url, params={**params, "apiKey": key}, timeout=20)
+                    if r.status_code == 200:
+                        rows = r.json().get("results") or []
+                        break
+                    print(f"Massive {t}: HTTP {r.status_code}")
+                except Exception as e:
+                    print(f"Massive {t}: {e}")
+            if rows is not None:
+                data[t] = {x["ex_dividend_date"]: float(x.get("cash_amount", x.get("amount", 0)) or 0)
+                           for x in rows if x.get("ex_dividend_date")}
+                ok += 1
+        if ok:
+            cache = {"fetched_at": datetime.now(timezone.utc).isoformat(), "data": data}
+            try:
+                os.makedirs(os.path.dirname(DIV_CACHE), exist_ok=True)
+                with open(DIV_CACHE, "w", encoding="utf-8") as f:
+                    json.dump(cache, f, ensure_ascii=False, indent=1, sort_keys=True)
+            except Exception as e:
+                print(f"배당 캐시 저장 실패: {e}")
+        print(f"Massive 분배금: {ok}/{len(tickers)}종목 갱신")
+    return {t: {pd.Timestamp(d): v for d, v in data.get(t, {}).items() if v > 0} for t in tickers}
 
 
 def recorded_dividends(adj, raw, t):
@@ -129,11 +180,13 @@ def recorded_dividends(adj, raw, t):
 
 def augment_dividends(adj, raw):
     """제공처가 아직 반영하지 않은 최근 분배금을 배당조정 종가에 반영.
-    1) Nasdaq 공시(나스닥 상장 종목)  2) 매월 분배 종목은 지난달 분배율로 추정.
+    1) Massive 공시(전 종목, API 키 있을 때) + Nasdaq 공시(나스닥 상장 종목)
+    2) 그래도 없으면 매월 분배 종목은 지난달 분배율로 추정.
     제공처가 나중에 반영하면 '마지막 반영일' 이후가 아니게 되어 이중 반영되지 않음."""
     adj = adj.copy()
     notes = []
     last_day = adj.index[-1]
+    extra = massive_dividends(list(adj.columns))
     for t in adj.columns:
         if raw[t].dropna().empty:
             continue
@@ -141,9 +194,13 @@ def augment_dividends(adj, raw):
         last_rec = rec[-1][0] if rec else pd.Timestamp("1900-01-01")
         rawt = raw[t].reindex(adj.index)
         added = []
-        for exd, amt in sorted(nasdaq_dividends(t).items()):
+        src = {**{d: (v, "Nasdaq 공시") for d, v in nasdaq_dividends(t).items()},
+               **{d: (v, "Massive 공시") for d, v in extra.get(t, {}).items()}}
+        for exd, (amt, how) in sorted(src.items()):
             if exd <= last_rec or exd > last_day:
                 continue
+            if any(abs((exd - d).days) <= 7 for d, _ in rec) or any(abs((exd - d).days) <= 7 for d in added):
+                continue                               # 출처마다 날짜가 하루이틀 다를 수 있어 같은 분배로 봄
             pos = adj.index.searchsorted(exd)          # 휴장일이면 다음 거래일
             if pos == 0 or pos >= len(adj.index):
                 continue
@@ -152,7 +209,7 @@ def augment_dividends(adj, raw):
                 continue
             adj.iloc[:pos, adj.columns.get_loc(t)] *= 1 - amt / prev
             added.append(adj.index[pos])
-            notes.append(f"{t} {adj.index[pos]:%Y-%m-%d} 분배금 ${amt:.4f} 반영 (Nasdaq 공시, 제공처 미반영)")
+            notes.append(f"{t} {adj.index[pos]:%Y-%m-%d} 분배금 ${amt:.4f} 반영 ({how}, 제공처 미반영)")
         # 매월 분배 종목: 이번 달 분배가 아직 없고, 평소 분배일이 지났으면 지난달 비율로 추정
         recent = [(d, f) for d, f in rec if d > last_day - pd.DateOffset(months=13)]
         months = {d.to_period("M") for d, _ in recent}
@@ -188,6 +245,8 @@ def fix_unrecorded_distributions(adj, raw):
             mkt = a_ret.loc[d, [x for x in others if x != t]].median()
             if pd.notna(mkt) and mkt < DIST_MARKET:
                 continue                      # 시장 전체 급락이면 실제 하락으로 봄
+            if any(0 < abs((d - x).days) <= 7 for x, _ in recorded_dividends(adj, raw, t)):
+                continue                      # 근처에 이미 반영된 분배가 있으면 같은 분배로 봄
             ratio = (adj[t] / raw[t].reindex(adj.index)).iloc[:i].dropna()
             if ratio.empty or ratio.max() / ratio.min() - 1 < 0.001:
                 continue                      # 분배금을 낸 적 없는 종목(GLD 등)이면 실제 하락
