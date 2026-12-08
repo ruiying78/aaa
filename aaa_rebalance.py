@@ -115,6 +115,62 @@ def nasdaq_dividends(ticker):
         return {}
 
 
+MONTHLY_MIN = 10         # 최근 13개월 중 10개월 이상 분배 → 매월 분배 종목으로 봄
+
+
+def recorded_dividends(adj, raw, t):
+    """제공처가 배당조정에 이미 반영한 분배 [(ex-date, 비율)]: 배당조정 비율(adj/raw)이 바뀐 날"""
+    r = (adj[t] / raw[t].reindex(adj.index)).dropna()
+    ch = r / r.shift(-1)                 # ex-date 전날 값 = 1 - 분배금/전일 종가
+    ev = ch[(ch < 0.99999) & (ch > 0.5)]  # 1보다 큰 변화(분할 등)는 제외
+    nxt = {d: r.index[r.index.get_loc(d) + 1] for d in ev.index}
+    return [(nxt[d], 1 - v) for d, v in ev.items()]
+
+
+def augment_dividends(adj, raw):
+    """제공처가 아직 반영하지 않은 최근 분배금을 배당조정 종가에 반영.
+    1) Nasdaq 공시(나스닥 상장 종목)  2) 매월 분배 종목은 지난달 분배율로 추정.
+    제공처가 나중에 반영하면 '마지막 반영일' 이후가 아니게 되어 이중 반영되지 않음."""
+    adj = adj.copy()
+    notes = []
+    last_day = adj.index[-1]
+    for t in adj.columns:
+        if raw[t].dropna().empty:
+            continue
+        rec = recorded_dividends(adj, raw, t)
+        last_rec = rec[-1][0] if rec else pd.Timestamp("1900-01-01")
+        rawt = raw[t].reindex(adj.index)
+        added = []
+        for exd, amt in sorted(nasdaq_dividends(t).items()):
+            if exd <= last_rec or exd > last_day:
+                continue
+            pos = adj.index.searchsorted(exd)          # 휴장일이면 다음 거래일
+            if pos == 0 or pos >= len(adj.index):
+                continue
+            prev = rawt.iloc[pos - 1]
+            if not (0 < amt < prev):
+                continue
+            adj.iloc[:pos, adj.columns.get_loc(t)] *= 1 - amt / prev
+            added.append(adj.index[pos])
+            notes.append(f"{t} {adj.index[pos]:%Y-%m-%d} 분배금 ${amt:.4f} 반영 (Nasdaq 공시, 제공처 미반영)")
+        # 매월 분배 종목: 이번 달 분배가 아직 없고, 평소 분배일이 지났으면 지난달 비율로 추정
+        recent = [(d, f) for d, f in rec if d > last_day - pd.DateOffset(months=13)]
+        months = {d.to_period("M") for d, _ in recent}
+        cur = last_day.to_period("M")
+        if len(months) >= MONTHLY_MIN and cur not in months and not any(d.to_period("M") == cur for d in added):
+            usual = int(pd.Series([d.day for d, _ in recent]).median())
+            this_month = adj.index[adj.index.to_period("M") == cur]
+            due = this_month[this_month.day >= usual]
+            if len(due) >= 2:                          # 평소 분배일이 지나고 하루 이상 경과
+                exd, frac = due[0], recent[-1][1]
+                pos = adj.index.get_loc(exd)
+                adj.iloc[:pos, adj.columns.get_loc(t)] *= 1 - frac
+                notes.append(f"{t} {exd:%Y-%m-%d} 분배금 추정 반영 (지난달 분배율 {frac:.3%}, 제공처 미반영)")
+    for n in notes:
+        print("배당 보정:", n)
+    return adj, notes
+
+
 def fix_unrecorded_distributions(adj, raw):
     """분배락 당일 데이터 제공처가 배당조정을 아직 안 했으면(배당조정 종가 = 실제 종가로 급락) 보정.
     Nasdaq 공시에 분배금이 있으면 그 금액으로, 없으면 그날 하락을 0%로 보고 이전 가격을 조정.
@@ -511,6 +567,8 @@ def build_html(res, adj, rows, hist, msig, capital, fx, src, mtd=None, notes=Non
         orders = f"""<section><h2>매매 수량</h2><p class="muted">투자금 {capital:,.0f}원 · 환율 {fx:,.2f}원 · 소수점 이하 버림</p>
 <div class="scroll"><table><tr>{head}</tr>{body}</table></div></section>"""
 
+    divs = [n[1:] for n in (notes or []) if n[0] == "i"]
+    note_div = (f"<div class='muted'>배당 보정 (데이터 제공처 반영 전까지): {e(' / '.join(divs))}</div>" if divs else "")
     cap_txt = f" · {BTC} 상한 {BTC_CAP*100:.0f}%" if BTC_CAP is not None else ""
     cap_note = ""
     if BTC_CAP is not None and res.get("btc_raw", 0) > BTC_CAP + 1e-9:
@@ -589,7 +647,7 @@ table.mat td,table.mat th{{padding:5px 3px;font-size:13px}}a{{color:var(--acc)}}
 </style></head><body><main>
 <header><h1>AAA + 듀얼모멘텀 50:50 · 리밸런싱 신호</h1>
 <div class="muted">가격 기준일 {asof} {ptxt} · 갱신 {kst} · 데이터 {e(src)} · 6개월 총수익률 · Top{TOP_N}</div></header>
-{''.join(f'<div class="alert">⚠ {e(n)}</div>' for n in (notes or []))}
+{''.join(f'<div class="alert">⚠ {e(n[1:])}</div>' for n in (notes or []) if n[0] == '!')}{note_div}
 {change}
 {mtd_html}
 <section><h2>다음 리밸런싱 예상 비중 <span class="muted">(±{BAND*100:.0f}%p 밴드 적용{cap_txt})</span></h2>{bars(res.get('exec', res['final']))}{cap_note}
@@ -636,7 +694,9 @@ def main():
     print("가격 데이터 수집 중...")
     adj, raw, src = load_prices(UNIVERSE, start)
     adj = adj.ffill().dropna()
+    adj, div_notes = augment_dividends(adj, raw)
     adj, dist_notes = fix_unrecorded_distributions(adj, raw)
+    dist_notes = ["i" + n for n in div_notes] + ["!" + n for n in dist_notes]
     res = compute(adj)
     msig = monthly_signals(adj)
     res["exec"], res["band_rows"] = band_path(adj, msig, res)
