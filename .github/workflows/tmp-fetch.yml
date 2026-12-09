@@ -1,0 +1,28 @@
+name: tmp-fetch-data
+on:
+  push:
+    branches: [tmp/fetch-divo]
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas
+      - run: |
+          python - <<'PY'
+          import yfinance as yf, pandas as pd
+          t=["DIVO","DBMF","AQMIX","SPY","SGOV","BIL"]
+          df=yf.download(t,start="2009-01-01",auto_adjust=False,progress=False,threads=False)
+          out=pd.concat({"adj":df["Adj Close"][t],"close":df["Close"][t]},axis=1)
+          out.columns=[f"{a}_{b}" for a,b in out.columns]
+          out.to_csv("tmp_divo.csv",float_format="%.6g")
+          print(out.dropna(how="all").tail(3)); print(out.notna().sum())
+          PY
+      - run: |
+          git config user.name "aaa-bot"; git config user.email "aaa-bot@users.noreply.github.com"
+          git add tmp_divo.csv && git commit -m "tmp data" && git push
