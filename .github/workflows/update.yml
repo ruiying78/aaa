@@ -3,9 +3,10 @@ name: AAA 리밸런싱 자동 갱신
 on:
   schedule:
     # GitHub 예약 실행은 자주 지연·누락되므로, 실제 주기는 아래 '다음 실행 예약' 단계가 담당
-    # (실행이 끝나면 15분 뒤 스스로 다음 실행을 시작). 예약은 끊긴 체인을 다시 살리는 예비용
+    # (평일에는 체인이 끊기지 않고 계속 이어짐). 예약은 월요일 시작·끊긴 체인 복구용
     - cron: "17,37 22 * * 1-5"          # 미국장 마감 후 (베이징 06:17, 06:37) → 종가 기준
     - cron: "7 23 * * 1-5"              # 종가 갱신 예비 (베이징 07:07)
+    - cron: "7 1,5,9 * * 1"             # 월요일 체인 시작용 예비
     - cron: "7,22,37,52 13-20 * * 1-5"  # 미국장 중 15분 간격 (베이징 21:07~04:52) → 장중 가격(약 15분 지연)
   workflow_dispatch:           # Actions 탭에서 '지금 실행' 가능
 
@@ -21,15 +22,26 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
+      - name: 장 시간 확인 (평일 UTC 13~23시만 갱신, 예약·수동 실행은 항상 갱신)
+        id: win
+        run: |
+          dow=$(date -u +%u); h=$(date -u +%H)
+          if [ "$dow" -le 5 ] && [ "$h" -ge 13 ] && [ "$h" -lt 23 ] || [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.actor }}" != "github-actions[bot]" ]; then
+            echo "active=1" >> "$GITHUB_OUTPUT"; else echo "active=0" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
+        if: steps.win.outputs.active == '1'
       - uses: actions/setup-python@v5
+        if: steps.win.outputs.active == '1'
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+        if: steps.win.outputs.active == '1'
       - run: mkdir -p docs && python aaa_rebalance.py --public --no-open --out docs/index.html
+        if: steps.win.outputs.active == '1'
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}   # 없으면 Nasdaq 공시·추정만 사용
       - name: 결과 커밋
+        if: steps.win.outputs.active == '1'
         run: |
           git config user.name "aaa-bot"
           git config user.email "aaa-bot@users.noreply.github.com"
@@ -37,14 +49,14 @@ jobs:
           git diff --cached --quiet || git commit -m "리밸런싱 갱신 $(date -u +%F)"
           git pull --rebase -q || true
           git push
-      - name: 다음 실행 예약 (15분 뒤, 평일 UTC 13~23시)
+      - name: 다음 실행 예약 (장중 15분, 그 외 평일 60분 간격 / 주말에는 체인 종료)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          dow=$(date -u +%u); h=$(date -u +%H)
-          if [ "$dow" -gt 5 ] || [ "$h" -lt 13 ] || [ "$h" -ge 23 ]; then echo "장 시간 외 → 체인 종료"; exit 0; fi
-          sleep 840
+          dow=$(date -u +%u)
+          if [ "$dow" -gt 5 ]; then echo "주말 → 체인 종료 (월요일 예약으로 재시작)"; exit 0; fi
+          if [ "${{ steps.win.outputs.active }}" = "1" ]; then sleep 840; else sleep 3300; fi
           busy=$(gh run list -R "$GITHUB_REPOSITORY" -w update.yml -L 20 --json status \
                  -q '[.[] | select(.status != "completed")] | length')
           if [ "$busy" -le 1 ]; then
