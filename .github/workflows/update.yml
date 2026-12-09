@@ -2,8 +2,8 @@ name: AAA 리밸런싱 자동 갱신
 
 on:
   schedule:
-    # GitHub 예약 실행은 부하가 높으면 지연되거나 건너뛰어지므로, 여러 번 예약해 그중 일부라도 실행되게 함
-    # (정각 근처는 부하가 커서 피함 / concurrency 그룹으로 한 번에 하나씩만 실행)
+    # GitHub 예약 실행은 자주 지연·누락되므로, 실제 주기는 아래 '다음 실행 예약' 단계가 담당
+    # (실행이 끝나면 15분 뒤 스스로 다음 실행을 시작). 예약은 끊긴 체인을 다시 살리는 예비용
     - cron: "17,37 22 * * 1-5"          # 미국장 마감 후 (베이징 06:17, 06:37) → 종가 기준
     - cron: "7 23 * * 1-5"              # 종가 갱신 예비 (베이징 07:07)
     - cron: "7,22,37,52 13-20 * * 1-5"  # 미국장 중 15분 간격 (베이징 21:07~04:52) → 장중 가격(약 15분 지연)
@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  actions: write      # 다음 실행을 스스로 시작하기 위해 필요
 
 concurrency:
   group: aaa-update
@@ -36,3 +37,18 @@ jobs:
           git diff --cached --quiet || git commit -m "리밸런싱 갱신 $(date -u +%F)"
           git pull --rebase -q || true
           git push
+      - name: 다음 실행 예약 (15분 뒤, 평일 UTC 13~23시)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dow=$(date -u +%u); h=$(date -u +%H)
+          if [ "$dow" -gt 5 ] || [ "$h" -lt 13 ] || [ "$h" -ge 23 ]; then echo "장 시간 외 → 체인 종료"; exit 0; fi
+          sleep 840
+          busy=$(gh run list -R "$GITHUB_REPOSITORY" -w update.yml -L 20 --json status \
+                 -q '[.[] | select(.status != "completed")] | length')
+          if [ "$busy" -le 1 ]; then
+            gh workflow run update.yml -R "$GITHUB_REPOSITORY" --ref main && echo "다음 실행 시작"
+          else
+            echo "다른 실행이 이미 대기 중 → 그쪽이 이어감"
+          fi
