@@ -16,13 +16,13 @@ jobs:
       - run: |
           python - <<'PY'
           import yfinance as yf, pandas as pd
-          t=["DIVO","DBMF","AQMIX","SPY","VIG","SDY","DVY","PBP","SCHD","XYLD","QYLD"]
+          t=["BTAL","USMV","QUAL","SPLV","KMLM","TAIL","JEPI","QQQ","GLD","TLT","IEF","DBC","EFA","EEM","VNQ","SPY"]
           df=yf.download(t,start="2004-01-01",auto_adjust=False,progress=False,threads=False)
           out=pd.concat({"adj":df["Adj Close"][t],"close":df["Close"][t]},axis=1)
           out.columns=[f"{a}_{b}" for a,b in out.columns]
-          out.to_csv("tmp_divo2.csv",float_format="%.6g")
+          out.to_csv("tmp_pairs.csv",float_format="%.6g")
           print(out.dropna(how="all").tail(3)); print(out.notna().sum())
           PY
       - run: |
           git config user.name "aaa-bot"; git config user.email "aaa-bot@users.noreply.github.com"
-          git add tmp_divo2.csv && git commit -m "tmp data" && git push
+          git add tmp_pairs.csv && git commit -m "tmp data" && git push
