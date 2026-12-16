@@ -464,8 +464,8 @@
    "PDBC",
    "DBMF",
    "SGOV",
-   "IEF",
-   "IYR"
+   "IYR",
+   "IEF"
   ],
   "weights": {
    "SGOV": 0.7487,
