@@ -548,8 +548,8 @@
   "top": [
    "PDBC",
    "DBMF",
-   "SGOV",
    "IYR",
+   "SGOV",
    "SPY"
   ],
   "weights": {
