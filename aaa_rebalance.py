@@ -249,7 +249,8 @@ def fix_unrecorded_distributions(adj, raw):
                 continue                      # 시장 전체 급락이면 실제 하락으로 봄
             # 작년 같은 시기(±20일)에 1.5% 이상 큰 분배를 한 종목이고, 시장 대비 -2% 넘게 혼자 빠졌으면 분배락으로 봄
             seasonal = any(345 <= (d - x).days <= 385 and f >= 0.015 for x, f in rec) \
-                and rr - (mkt if pd.notna(mkt) else 0) < DIST_DROP_SEASONAL
+                and not any(0 < (d - x).days <= 40 for x, _ in rec) \
+                and rr - (mkt if pd.notna(mkt) else 0) < DIST_DROP_SEASONAL   # 올해 분배가 이미 반영됐으면 제외
             if rr > DIST_DROP and not seasonal:
                 continue
             if any(0 < abs((d - x).days) <= 7 for x, _ in rec):
