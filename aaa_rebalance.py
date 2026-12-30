@@ -94,6 +94,7 @@ DIST_DROP = -0.08        # 하루 -8% 넘게 빠졌는데
 DIST_MARKET = -0.03      # 다른 종목 중간값은 -3%보다 덜 빠졌고
 DIST_RECENT = 15         # 최근 15거래일 안이며
 DIST_SKIP = ("BITO",)    # (가상자산은 하루 급락이 흔해서 제외)
+DIST_DROP_SEASONAL = -0.02  # 작년 이맘때(±20일) 1.5% 이상 분배한 종목이면 시장 대비 -2%만 넘게 빠져도 분배락으로 봄 (DBMF 12월 등)
 
 
 def nasdaq_dividends(ticker):
@@ -240,12 +241,18 @@ def fix_unrecorded_distributions(adj, raw):
         i = adj.index.get_loc(d)
         for t in others:
             rr, ar = r_ret.at[d, t], a_ret.at[d, t]
-            if pd.isna(rr) or pd.isna(ar) or rr > DIST_DROP or abs(ar - rr) > 0.002:
+            if pd.isna(rr) or pd.isna(ar) or abs(ar - rr) > 0.002:
                 continue
+            rec = recorded_dividends(adj, raw, t)
             mkt = a_ret.loc[d, [x for x in others if x != t]].median()
             if pd.notna(mkt) and mkt < DIST_MARKET:
                 continue                      # 시장 전체 급락이면 실제 하락으로 봄
-            if any(0 < abs((d - x).days) <= 7 for x, _ in recorded_dividends(adj, raw, t)):
+            # 작년 같은 시기(±20일)에 1.5% 이상 큰 분배를 한 종목이고, 시장 대비 -2% 넘게 혼자 빠졌으면 분배락으로 봄
+            seasonal = any(345 <= (d - x).days <= 385 and f >= 0.015 for x, f in rec) \
+                and rr - (mkt if pd.notna(mkt) else 0) < DIST_DROP_SEASONAL
+            if rr > DIST_DROP and not seasonal:
+                continue
+            if any(0 < abs((d - x).days) <= 7 for x, _ in rec):
                 continue                      # 근처에 이미 반영된 분배가 있으면 같은 분배로 봄
             ratio = (adj[t] / raw[t].reindex(adj.index)).iloc[:i].dropna()
             if ratio.empty or ratio.max() / ratio.min() - 1 < 0.001:
@@ -258,7 +265,7 @@ def fix_unrecorded_distributions(adj, raw):
                 factor, how = 1 + rr, f"분배금 미확인 → 당일 하락 {rr:.1%}를 0%로 간주"
                 div = prev * -rr
             adj.loc[adj.index[:i], t] *= factor
-            notes.append(f"{t} {d:%Y-%m-%d} 분배락 의심: 데이터 제공처 미반영, {how}")
+            notes.append(f"{t} {d:%Y-%m-%d} 분배락 의심{' (작년 같은 시기 분배)' if seasonal else ''}: 데이터 제공처 미반영, {how}")
             print("보정:", notes[-1])
     return adj, notes
 
