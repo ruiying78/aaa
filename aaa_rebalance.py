@@ -119,12 +119,14 @@ def nasdaq_dividends(ticker):
 MONTHLY_MIN = 10         # 최근 13개월 중 10개월 이상 분배 → 매월 분배 종목으로 봄
 DIV_CACHE = os.path.join("docs", "dividends_cache.json")
 DIV_CACHE_HOURS = 6      # Massive 무료 플랜은 분당 5회라 6시간마다만 새로 받음
+DIV_STATUS = {"key": False, "ok": 0, "total": 0, "errors": {}, "fetched_at": None, "cached": False}
 
 
 def massive_dividends(tickers):
     """Massive(구 Polygon) 분배금 공시 {종목: {ex-date: 금액}}. 환경변수 MASSIVE_API_KEY 필요.
     공시된(분배락 전) 분배금도 포함. 캐시 파일로 호출 횟수를 줄임. 실패 시 캐시 또는 빈 dict"""
     key = os.environ.get("MASSIVE_API_KEY", "").strip()
+    DIV_STATUS.update(key=bool(key), total=len(tickers))
     cache = {}
     try:
         with open(DIV_CACHE, encoding="utf-8") as f:
@@ -152,9 +154,12 @@ def massive_dividends(tickers):
                         rows = r.json().get("results") or []
                         break
                     print(f"Massive {t}: HTTP {r.status_code}")
+                    DIV_STATUS["errors"][t] = f"HTTP {r.status_code}: {r.text[:120]}"
                 except Exception as e:
                     print(f"Massive {t}: {e}")
+                    DIV_STATUS["errors"][t] = str(e)[:120]
             if rows is not None:
+                DIV_STATUS.setdefault("rows", {})[t] = len(rows)
                 data[t] = {x["ex_dividend_date"]: float(x.get("cash_amount", x.get("amount", 0)) or 0)
                            for x in rows if x.get("ex_dividend_date")}
                 ok += 1
@@ -167,6 +172,16 @@ def massive_dividends(tickers):
             except Exception as e:
                 print(f"배당 캐시 저장 실패: {e}")
         print(f"Massive 분배금: {ok}/{len(tickers)}종목 갱신")
+        DIV_STATUS.update(ok=ok)
+    elif key:
+        DIV_STATUS.update(ok=sum(t in data for t in tickers), cached=True)
+    DIV_STATUS["fetched_at"] = cache.get("fetched_at")
+    try:
+        os.makedirs("docs", exist_ok=True)
+        with open(os.path.join("docs", "dividends_status.json"), "w", encoding="utf-8") as f:
+            json.dump(DIV_STATUS, f, ensure_ascii=False, indent=1)
+    except Exception:
+        pass
     return {t: {pd.Timestamp(d): v for d, v in data.get(t, {}).items() if v > 0} for t in tickers}
 
 
@@ -636,6 +651,15 @@ def build_html(res, adj, rows, hist, msig, capital, fx, src, mtd=None, notes=Non
 
     divs = [n[1:] for n in (notes or []) if n[0] == "i"]
     note_div = (f"<div class='muted'>배당 보정 (데이터 제공처 반영 전까지): {e(' / '.join(divs))}</div>" if divs else "")
+    st = DIV_STATUS
+    if not st["key"]:
+        src_txt = "분배금 공시: Massive 키 없음 (Nasdaq 공시·추정 사용)"
+    elif st["ok"] == st["total"] and st["total"]:
+        src_txt = f"분배금 공시: Massive {st['ok']}/{st['total']}종목 정상{' (캐시)' if st['cached'] else ''}"
+    else:
+        err = "; ".join(f"{k} {v}" for k, v in list(st["errors"].items())[:2])
+        src_txt = f"분배금 공시: Massive {st['ok']}/{st['total']}종목만 수신 {err}"
+    note_div += f"<div class='muted'>{e(src_txt)}</div>"
     cap_txt = f" · {BTC} 상한 {BTC_CAP*100:.0f}%" if BTC_CAP is not None else ""
     cap_note = ""
     if BTC_CAP is not None and res.get("btc_raw", 0) > BTC_CAP + 1e-9:
