@@ -119,6 +119,7 @@ def nasdaq_dividends(ticker):
 MONTHLY_MIN = 10         # 최근 13개월 중 10개월 이상 분배 → 매월 분배 종목으로 봄
 DIV_CACHE = os.path.join("docs", "dividends_cache.json")
 DIV_CACHE_HOURS = 6      # Massive 무료 플랜은 분당 5회라 6시간마다만 새로 받음
+MASSIVE_COVERED = set()  # Massive에서 분배 정보를 받은 종목 (추정 규칙 생략)
 DIV_STATUS = {"key": False, "ok": 0, "total": 0, "errors": {}, "fetched_at": None, "cached": False}
 
 
@@ -155,9 +156,14 @@ def massive_dividends(tickers):
                         break
                     print(f"Massive {t}: HTTP {r.status_code}")
                     DIV_STATUS["errors"][t] = f"HTTP {r.status_code}: {r.text[:120]}"
+                    if r.status_code in (401, 403):
+                        break
                 except Exception as e:
                     print(f"Massive {t}: {e}")
                     DIV_STATUS["errors"][t] = str(e)[:120]
+            if rows is None and DIV_STATUS["errors"].get(t, "").startswith(("HTTP 401", "HTTP 403")):
+                print("Massive 키 오류 → 나머지 종목 건너뜀")
+                break
             if rows is not None:
                 DIV_STATUS.setdefault("rows", {})[t] = len(rows)
                 data[t] = {x["ex_dividend_date"]: float(x.get("cash_amount", x.get("amount", 0)) or 0)
@@ -182,7 +188,9 @@ def massive_dividends(tickers):
             json.dump(DIV_STATUS, f, ensure_ascii=False, indent=1)
     except Exception:
         pass
-    return {t: {pd.Timestamp(d): v for d, v in data.get(t, {}).items() if v > 0} for t in tickers}
+    if not key:
+        return {}
+    return {t: {pd.Timestamp(d): v for d, v in data[t].items() if v > 0} for t in tickers if t in data}
 
 
 def recorded_dividends(adj, raw, t):
@@ -203,6 +211,7 @@ def augment_dividends(adj, raw):
     notes = []
     last_day = adj.index[-1]
     extra = massive_dividends(list(adj.columns))
+    MASSIVE_COVERED.clear(); MASSIVE_COVERED.update(extra)
     for t in adj.columns:
         if raw[t].dropna().empty:
             continue
@@ -213,7 +222,7 @@ def augment_dividends(adj, raw):
         src = {**{d: (v, "Nasdaq 공시") for d, v in nasdaq_dividends(t).items()},
                **{d: (v, "Massive 공시") for d, v in extra.get(t, {}).items()}}
         for exd, (amt, how) in sorted(src.items()):
-            if exd <= last_rec or exd > last_day:
+            if exd > last_day or exd < last_day - pd.Timedelta(days=60):
                 continue
             if any(abs((exd - d).days) <= 7 for d, _ in rec) or any(abs((exd - d).days) <= 7 for d in added):
                 continue                               # 출처마다 날짜가 하루이틀 다를 수 있어 같은 분배로 봄
@@ -230,7 +239,7 @@ def augment_dividends(adj, raw):
         recent = [(d, f) for d, f in rec if d > last_day - pd.DateOffset(months=13)]
         months = {d.to_period("M") for d, _ in recent}
         cur = last_day.to_period("M")
-        if len(months) >= MONTHLY_MIN and cur not in months and not any(d.to_period("M") == cur for d in added):
+        if t not in extra and len(months) >= MONTHLY_MIN and cur not in months and not any(d.to_period("M") == cur for d in added):
             usual = int(pd.Series([d.day for d, _ in recent]).median())
             this_month = adj.index[adj.index.to_period("M") == cur]
             due = this_month[this_month.day >= usual]
@@ -263,7 +272,7 @@ def fix_unrecorded_distributions(adj, raw):
             if pd.notna(mkt) and mkt < DIST_MARKET:
                 continue                      # 시장 전체 급락이면 실제 하락으로 봄
             # 작년 같은 시기(±20일)에 1.5% 이상 큰 분배를 한 종목이고, 시장 대비 -2% 넘게 혼자 빠졌으면 분배락으로 봄
-            seasonal = any(345 <= (d - x).days <= 385 and f >= 0.015 for x, f in rec) \
+            seasonal = t not in MASSIVE_COVERED and any(345 <= (d - x).days <= 385 and f >= 0.015 for x, f in rec) \
                 and not any(0 < (d - x).days <= 40 for x, _ in rec) \
                 and rr - (mkt if pd.notna(mkt) else 0) < DIST_DROP_SEASONAL   # 올해 분배가 이미 반영됐으면 제외
             if rr > DIST_DROP and not seasonal:
