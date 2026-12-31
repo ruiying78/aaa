@@ -616,15 +616,15 @@
   "top": [
    "PDBC",
    "DBMF",
-   "IYR",
    "SGOV",
+   "IYR",
    "SPY"
   ],
   "weights": {
-   "SGOV": 0.6762,
+   "SGOV": 0.6766,
    "DBMF": 0.1078,
-   "IYR": 0.1069,
-   "PDBC": 0.1056,
+   "IYR": 0.1067,
+   "PDBC": 0.1055,
    "SPY": 0.0034
   }
  }
