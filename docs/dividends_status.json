@@ -1,21 +1,22 @@
 {
  "key": true,
- "ok": 0,
+ "ok": 12,
  "total": 12,
- "errors": {
-  "SPY": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"f7fcc10d2bb3a47e15ce0b267e5ced33\",\"error\":\"Unknown API Key\"}",
-  "VGK": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"d78b84f54af95dae3fac098101180814\",\"error\":\"Unknown API Key\"}",
-  "EWJ": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"4a0c8ba36f97b1970ad151aeac982c94\",\"error\":\"Unknown API Key\"}",
-  "EEM": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"c95111b8b1f15f3591f865d699570a96\",\"error\":\"Unknown API Key\"}",
-  "IYR": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"887efaef87d8145fc583964aafac2f15\",\"error\":\"Unknown API Key\"}",
-  "GLD": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"3e4408cc21596b40659f311766190327\",\"error\":\"Unknown API Key\"}",
-  "PDBC": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"ea084a3e557f4671a84f68ff0871ef86\",\"error\":\"Unknown API Key\"}",
-  "IEF": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"6ecb540bdcdf19f879a8e960966c55fb\",\"error\":\"Unknown API Key\"}",
-  "TLT": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"8275b6b0e1352c0f24401b783f7a02f5\",\"error\":\"Unknown API Key\"}",
-  "SGOV": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"908513502fa20dff1096e8695cd0a05a\",\"error\":\"Unknown API Key\"}",
-  "DBMF": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"b0f79fbbaeca8c4004cd5a69028e9f16\",\"error\":\"Unknown API Key\"}",
-  "BITO": "HTTP 401: {\"status\":\"ERROR\",\"request_id\":\"829d8d3f29df97aa2800ff2a46b85703\",\"error\":\"Unknown API Key\"}"
- },
- "fetched_at": null,
- "cached": false
+ "errors": {},
+ "fetched_at": "2026-12-31T12:17:32.420743+00:00",
+ "cached": false,
+ "rows": {
+  "SPY": 5,
+  "VGK": 5,
+  "EWJ": 3,
+  "EEM": 3,
+  "IYR": 5,
+  "GLD": 0,
+  "PDBC": 3,
+  "IEF": 14,
+  "TLT": 14,
+  "SGOV": 14,
+  "DBMF": 5,
+  "BITO": 14
+ }
 }
