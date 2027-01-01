@@ -3,6 +3,20 @@
  "ok": 12,
  "total": 12,
  "errors": {},
- "fetched_at": "2027-01-01T13:50:21.724917+00:00",
- "cached": true
+ "fetched_at": "2027-01-01T20:00:37.935505+00:00",
+ "cached": false,
+ "rows": {
+  "SPY": 5,
+  "VGK": 5,
+  "EWJ": 3,
+  "EEM": 3,
+  "IYR": 5,
+  "GLD": 0,
+  "PDBC": 3,
+  "IEF": 14,
+  "TLT": 14,
+  "SGOV": 14,
+  "DBMF": 5,
+  "BITO": 14
+ }
 }
